@@ -1,28 +1,30 @@
 #!/usr/bin/env bash
 # Build rpm packages
 
-set -x
-set -e
+set -euo pipefail
 
-BUILD_PATH="$1"
-RPM_TEMPLATE_PATH="$2"
-RPMBUILD_PATH=$(dirname $(dirname "$2"))
-NIX_RESULT_PATH="$3"
-PACKAGE_ARCH="$4"
-RPM_INSTALL_PATH="$BUILD_PATH"/rpm-install
-TON_RELEASE=$5
+build_path="$1"
+rpm_spec="$2"
+payload_path="$3"
+package_arch="$4"
+ton_release="$5"
+rpm_install_path="$build_path/rpm-install/$package_arch"
 
-mkdir -p "$RPMBUILD_PATH"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
-tar --create --file "$RPMBUILD_PATH"/SOURCES/ton.tar.gz --transform 's,^,ton-dev/,' -C "$NIX_RESULT_PATH" .
+rpmbuild_path=$(mktemp -d)
+trap 'rm -rf "$rpmbuild_path"' EXIT
 
-rpmbuild --define "_topdir $RPMBUILD_PATH" \
+mkdir -p "$rpmbuild_path/SOURCES"
+tar --create --gzip --file "$rpmbuild_path/SOURCES/ton.tar.gz" \
+    -C "$payload_path" .
+
+rpmbuild --define "_topdir $rpmbuild_path" \
          --define "_prefix /usr" \
          --define "_bindir /usr/bin" \
          --define "_libdir /usr/lib" \
          --define "_datadir /usr/share" \
-         --define "releasever $TON_RELEASE" \
-         --target "$PACKAGE_ARCH" \
-         -v -bb "$RPM_TEMPLATE_PATH"
+         --define "releasever $ton_release" \
+         --target "$package_arch" \
+         -v -bb "$rpm_spec"
 
-mkdir -p "$RPM_INSTALL_PATH"
-cp -r "$RPMBUILD_PATH"/RPMS/"$PACKAGE_ARCH" "$RPM_INSTALL_PATH"
+mkdir -p "$rpm_install_path"
+cp "$rpmbuild_path/RPMS/$package_arch/"*.rpm "$rpm_install_path/"

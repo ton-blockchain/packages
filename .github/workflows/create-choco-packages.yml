@@ -1,37 +1,67 @@
 name: Create choco packages
 
-on: [workflow_dispatch,workflow_call]
+on:
+  workflow_dispatch:
+    inputs:
+      ton_tag:
+        description: TON release tag (defaults to the latest published release)
+        type: string
+      publish:
+        description: Publish the package to Chocolatey
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      ton_tag:
+        description: TON release tag (defaults to the latest published release)
+        type: string
+      publish:
+        description: Publish the package to Chocolatey
+        type: boolean
+        default: true
 
-defaults:
-  run:
-    shell: cmd
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: windows-2022
-
     steps:
-      - name: Check out current repository
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
 
-      - name: Set up Cygwin
-        uses: egor-tensin/setup-cygwin@v4
-
-      - name: Build and push the package
+      - name: Build Chocolatey package
+        working-directory: packages/chocolatey
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TON_TAG: ${{ inputs.ton_tag }}
         run: |
-          choco install checksum
-          curl -Ls https://github.com/ton-blockchain/ton/releases/latest/download/ton-win-x86-64.zip -o ton-win-x86-64.zip
-          FOR /F "tokens=*" %%g IN ('checksum -t sha256 -f ton-win-x86-64.zip') do (SET CHECK_SUM=%%g)
-          echo "checksum %CHECK_SUM%"
-          
-          FOR /F "tokens=*" %%g IN ('git ls-remote --tags https://github.com/ton-blockchain/ton/ ^| tail -n 1 ^| sed -n -e "s/^.*tags\///p"') do ( SET TAG=%%g)
-          echo "latest TAG = %TAG%"
-          
-          cd packages\chocolatey
-          
-          sed -i -e "s/\(<version>\).*\(<\/version>\)/<version>%TAG:~1%<\/version>/g" ton.nuspec
-          sed -i -e "s/\(checksum64    = '\).*\('\)/checksum64    = '%CHECK_SUM%'/g" tools\chocolateyinstall.ps1          
-          
-          choco pack
-          choco apikey --api-key "${{ secrets.CHOCOLATEY_API_KEY }}" -source https://push.chocolatey.org/
-          choco push --source https://push.chocolatey.org/
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = $env:TON_TAG
+          if (!$tag) {
+            $tag = gh api repos/ton-blockchain/ton/releases/latest --jq .tag_name
+          }
+
+          $asset = 'ton-win-x86-64.zip'
+          gh release download $tag --repo ton-blockchain/ton --pattern $asset --dir $env:RUNNER_TEMP
+          $checksum = (Get-FileHash (Join-Path $env:RUNNER_TEMP $asset) -Algorithm SHA256).Hash
+          $version = $tag -creplace '^v', ''
+
+          $nuspec = Get-Content ton.nuspec -Raw
+          $nuspec -replace '<version>[^<]+</version>', "<version>$version</version>" |
+            Set-Content ton.nuspec -NoNewline
+
+          $installer = (Get-Content tools/chocolateyinstall.ps1 -Raw).Replace('/latest/download/', "/download/$tag/")
+          $installer -replace "checksum64\s*=\s*'[^']+'", "checksum64    = '$checksum'" |
+            Set-Content tools/chocolateyinstall.ps1 -NoNewline
+
+          choco pack ton.nuspec
+
+      - name: Publish Chocolatey package
+        if: inputs.publish
+        working-directory: packages/chocolatey
+        env:
+          CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $package = Get-ChildItem -Filter 'ton.*.nupkg'
+          choco push $package.FullName --source https://push.chocolatey.org/ --api-key $env:CHOCOLATEY_API_KEY

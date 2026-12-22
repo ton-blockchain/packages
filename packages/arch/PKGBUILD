@@ -5,16 +5,15 @@ pkgdesc="Ultra-scalable blockchain, designed by Telegram to onboard billions of 
 arch=('x86_64')
 url="https://github.com/ton-blockchain/ton"
 license=('LGPL2')
-depends=(
-  'pacman>5'
-)
-source=("${pkgname}.tar.gz::https://github.com/ton-blockchain/packages/releases/latest/download/ton-linux-x86-64.tar.gz")
+depends=('fuse2' 'glibc')
+# Stripping an AppImage removes its embedded filesystem.
+options=('!strip')
+_release_path=latest/download
+source=("${pkgname}-${pkgver}.tar.gz::https://github.com/ton-blockchain/packages/releases/${_release_path}/ton-linux-x86-64.tar.gz")
 sha256sums=('SKIP')
 
 package() {
   cd "$srcdir"
-  mkdir -p ${pkgdir}/usr/{bin,lib/fift,share/ton}
-  cp -a bin/* ${pkgdir}/usr/bin/
-  cp -ar share/* ${pkgdir}/usr/share/
-  cp -ar lib/* ${pkgdir}/usr/lib/
+  mkdir -p "$pkgdir/usr"
+  cp -a bin lib share "$pkgdir/usr/"
 }

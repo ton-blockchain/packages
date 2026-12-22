@@ -1,7 +1,27 @@
 name: Create deb packages
-on: [workflow_dispatch,workflow_call]
 
-permissions: write-all
+on:
+  workflow_dispatch:
+    inputs:
+      ton_tag:
+        description: TON release tag (defaults to the latest published release)
+        type: string
+      publish:
+        description: Publish the source packages to Launchpad
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      ton_tag:
+        description: TON release tag (defaults to the latest published release)
+        type: string
+      publish:
+        description: Publish the source packages to Launchpad
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -15,6 +35,7 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Import GPG Key
+        if: inputs.publish
         uses: crazy-max/ghaction-import-gpg@v1
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
@@ -26,51 +47,49 @@ jobs:
           chmod +x llvm.sh
           sudo ./llvm.sh 21 clang
 
-      # Set up the SSH agent with the private key from secrets
-      - name: Setup SSH agent
-        uses: webfactory/ssh-agent@v0.9.1
-        with:
-          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
-
-      # Add the host's key to known_hosts to prevent 'Host key verification failed' errors
-      # Replace 'your-host.com' with the actual hostname or IP
-      - name: Add remote host key
-        run: ssh-keyscan ppa.launchpad.net >> ~/.ssh/known_hosts
-        shell: bash
-
-      - name: Install paramiko
-        run: pip install paramiko
-
-      - name: Install dput.cf
-        run: |
-          cp .dput.cf ~/.dput.cf
-          cat ~/.dput.cf
-
       - name: Install system libraries
         run: |
           sudo apt update
           sudo apt install -y equivs build-essential devscripts debhelper dh-make dput debhelper-compat \
-          cmake ninja-build libjemalloc-dev libgsl-dev libblas-dev libgslcblas0
+            cmake ninja-build libjemalloc-dev libgsl-dev libblas-dev libgslcblas0
 
-      - name: Create deb packages
+      - name: Create Debian source package
+        working-directory: packages/deb
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TON_TAG: ${{ inputs.ton_tag }}
+          DISTRO: ${{ matrix.distro }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
-          REPO_DIR=$PWD
-          TAG=$(git ls-remote --tags https://github.com/ton-blockchain/ton/  | tail -1 | sed -n -e 's/^.*tags\///p')
-          TAG=$(echo $TAG | sed  s'/-/./')
-          DATE=$(date -R)
-          VERSION=${TAG:1}.${{ matrix.distro }}
-          echo $VERSION
+          tag=$TON_TAG
+          if [[ -z "$tag" ]]; then
+            tag=$(gh api repos/ton-blockchain/ton/releases/latest --jq .tag_name)
+          fi
+          version=${tag#v}
+          version=${version//-/.}.$DISTRO
 
-          cd packages/deb
-          
-          git clone --recursive https://github.com/ton-blockchain/ton.git debian/source          
-          rm -rf debian/source/example
-          rm -rf debian/source/third-party/rocksdb/docs
-          rm -rf debian/source/.git/modules/third-party/rocksdb/objects/pack/*
-          sed -i "s/REVISION/${VERSION}/g" debian/changelog
-          sed -i "s/VERSION/${VERSION}/g" debian/changelog
-          sed -i "s/DATE/${DATE}/g" debian/changelog
-          sed -i "s/DISTRO/${{ matrix.distro }}/g" debian/changelog
-          
-          dpkg-buildpackage -S -kDA58A5F65D5236A0C8FD9A54AF03339AD20F1920 -sa -rfakeroot -tc
-          dput ton ../ton_${VERSION}_source.changes
+          git clone --depth 1 --branch "$tag" --recurse-submodules --shallow-submodules \
+            https://github.com/ton-blockchain/ton.git debian/source
+          rm -rf debian/source/example debian/source/third-party/rocksdb/docs
+          sed -i -e "s/REVISION/$version/g" -e "s/VERSION/$version/g" \
+            -e "s/DATE/$(date -R)/g" -e "s/DISTRO/$DISTRO/g" debian/changelog
+
+          signing=(-us -uc)
+          if [[ "$PUBLISH" == true ]]; then
+            signing=(-kDA58A5F65D5236A0C8FD9A54AF03339AD20F1920)
+          fi
+          dpkg-buildpackage -S -sa -rfakeroot -tc "${signing[@]}"
+
+      - name: Setup SSH agent
+        if: inputs.publish
+        uses: webfactory/ssh-agent@v0.9.1
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: Publish Debian source package
+        if: inputs.publish
+        run: |
+          ssh-keyscan ppa.launchpad.net >> ~/.ssh/known_hosts
+          pip install paramiko
+          cp .dput.cf ~/.dput.cf
+          dput ton packages/ton_*_source.changes

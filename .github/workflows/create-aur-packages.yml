@@ -1,51 +1,105 @@
 name: Create AUR packages
 
-on: [workflow_dispatch,workflow_call]
+on:
+  workflow_dispatch:
+    inputs:
+      ton_tag:
+        description: TON release tag (defaults to the latest published packages release)
+        type: string
+      publish:
+        description: Publish to AUR
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      ton_tag:
+        description: TON release tag (defaults to the latest published packages release)
+        type: string
+      publish:
+        description: Publish to AUR
+        type: boolean
+        default: true
+      use_rpm_artifact:
+        description: Use the source archive from the RPM job in this run
+        type: boolean
+        default: false
+    secrets:
+      AUR_REPO_KEY:
+        required: false
 
-permissions: write-all
+permissions:
+  contents: read
 
 jobs:
   create-release:
-    runs-on: ubuntu-22.04
-    env:
-      USER: runner
-      SSH_AUTH_SOCK: /tmp/ssh_agent.sock
+    runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v6
 
-      - name: SSH and git setup
-        run: |
-          ssh-agent -a $SSH_AUTH_SOCK > /dev/null
-          ssh-add - <<< "${{ secrets.AUR_REPO_KEY }}"
-          ssh-add -L
-          mkdir -p ~/.ssh
-          echo 'StrictHostKeyChecking accept-new' >> ~/.ssh/config
-          git config --global user.name ghactions
-          git config --global user.email actions@github.com
-
-      - name: Push packages to official TON AUR repo (aur.archlinux.org)
-        run: |
-          TAG=$(git ls-remote --tags https://github.com/ton-blockchain/ton/  | tail -1 | sed -n -e 's/^.*tags\///p')
-          TAG=$(echo $TAG | sed  s'/-/./')
-          echo "latest TAG = $TAG"
-
-          # ton-linux-x86-64.tar.gz comes from create-rpm workflow that commits this package to the current repo
-          curl -Ls https://github.com/ton-blockchain/packages/releases/latest/download/ton-linux-x86-64.tar.gz -o ton-linux-x86-64.tar.gz
-          tar -tvf ton-linux-x86-64.tar.gz
-          SHA256_AMD64=$(shasum -a 256 ton-linux-x86-64.tar.gz | cut -f 1 -d " ")
-          
-          sed -i "/\\tpkgver = /c\\\tpkgver = ${TAG:1}" packages/arch/.SRCINFO
-          sed -i "/\\tsha256sums = /c\\\tsha256sums = ${SHA256_AMD64}" packages/arch/.SRCINFO
-          sed -i "/pkgver=/c\pkgver=${TAG:1}" packages/arch/PKGBUILD
-          sed -i -e "s/\(sha256sums=('\).*\(')\)/sha256sums=('${SHA256_AMD64}')/g" packages/arch/PKGBUILD         
-
-          git clone ssh://aur@aur.archlinux.org/ton-bin.git aur-ton
-          cd aur-ton
-          git rm -rf *
-          cp ../packages/arch/{PKGBUILD,.SRCINFO} .
-          git add .
-          git commit -m "create AUR TON release $TAG" || true
-          git push
+      - name: Resolve TON package release
+        id: release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          TON_TAG: ${{ inputs.ton_tag }}
+        run: |
+          if [[ -z "$TON_TAG" ]]; then
+            TON_TAG=$(gh release view --repo ton-blockchain/packages --json tagName --jq .tagName)
+          fi
+          if [[ ! "$TON_TAG" =~ ^v[0-9]+(\.[0-9]+)+(-[[:alnum:].]+)*$ ]]; then
+            echo "Invalid TON release tag: $TON_TAG" >&2
+            exit 1
+          fi
+          echo "ton_tag=$TON_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Download RPM build source archive
+        if: ${{ inputs.use_rpm_artifact }}
+        uses: actions/download-artifact@v4
+        with:
+          name: aur-source
+          path: packages/arch
+
+      - name: Download published source archive
+        if: ${{ !inputs.use_rpm_artifact }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TON_TAG: ${{ steps.release.outputs.ton_tag }}
+        working-directory: packages/arch
+        run: gh release download "$TON_TAG" --repo ton-blockchain/packages --pattern ton-linux-x86-64.tar.gz
+
+      - name: Generate and validate the AUR package
+        env:
+          TON_TAG: ${{ steps.release.outputs.ton_tag }}
+        working-directory: packages/arch
+        run: |
+          version=${TON_TAG#v}
+          version=${version//-/.}
+          mv ton-linux-x86-64.tar.gz "ton-bin-$version.tar.gz"
+          checksum=$(sha256sum "ton-bin-$version.tar.gz" | cut -d ' ' -f 1)
+          sed -i -e "s|^pkgver=.*|pkgver=$version|" \
+                 -e "s|^_release_path=.*|_release_path=download/$TON_TAG|" \
+                 -e "s|^sha256sums=.*|sha256sums=('$checksum')|" PKGBUILD
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --volume "$PWD:/work" --workdir /work archlinux:base-devel \
+            bash -euc '
+              makepkg --printsrcinfo > .SRCINFO
+              makepkg --nodeps
+              APPIMAGE_EXTRACT_AND_RUN=1 pkg/ton-bin/usr/bin/fift -V
+            '
+
+      - name: Push package metadata to AUR
+        if: ${{ inputs.publish }}
+        env:
+          AUR_REPO_KEY: ${{ secrets.AUR_REPO_KEY }}
+          TON_TAG: ${{ steps.release.outputs.ton_tag }}
+        run: |
+          eval "$(ssh-agent -s)"
+          ssh-add - <<< "$AUR_REPO_KEY"
+          git -c core.sshCommand='ssh -o StrictHostKeyChecking=accept-new' clone ssh://aur@aur.archlinux.org/ton-bin.git aur-ton
+          cp packages/arch/{PKGBUILD,.SRCINFO} aur-ton/
+          git -C aur-ton add -- PKGBUILD .SRCINFO
+          if git -C aur-ton diff --cached --quiet; then
+            exit 0
+          fi
+          git -C aur-ton -c user.name=ghactions -c user.email=actions@github.com commit -m "Create AUR TON release $TON_TAG"
+          git -C aur-ton push

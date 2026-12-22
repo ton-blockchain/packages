@@ -1,37 +1,71 @@
 name: Create all packages
 
-on: [workflow_dispatch,workflow_call]
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the built packages
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      publish:
+        description: Publish the built packages
+        type: boolean
+        default: true
 
 permissions: write-all
 
 jobs:
   is-ready:
     runs-on: ubuntu-22.04
+    outputs:
+      ton_tag: ${{ steps.release.outputs.ton_tag }}
     steps:
       - name: Check for mandatory artifacts
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          wget -nv https://github.com/ton-blockchain/ton/releases/latest/download/ton-linux-arm64.zip
-          wget -nv https://github.com/ton-blockchain/ton/releases/latest/download/ton-linux-x86_64.zip
-          wget -nv https://github.com/ton-blockchain/ton/releases/latest/download/ton-win-x86-64.zip
-          wget -nv https://github.com/ton-blockchain/ton/releases/latest/download/ton-mac-x86-64.zip
-          wget -nv https://github.com/ton-blockchain/ton/releases/latest/download/ton-mac-arm64.zip
+          release=$(gh api repos/ton-blockchain/ton/releases/latest)
+          for asset in ton-linux-arm64.zip ton-linux-x86_64.zip ton-win-x86-64.zip; do
+            if ! jq -e --arg name "$asset" 'any(.assets[]; .name == $name and .state == "uploaded")' <<< "$release" > /dev/null; then
+              echo "Missing TON release asset: $asset" >&2
+              exit 1
+            fi
+          done
+          tag=$(jq -er '.tag_name' <<< "$release")
+          echo "ton_tag=$tag" >> "$GITHUB_OUTPUT"
 
   rpm-create:
     uses: ./.github/workflows/create-rpm-packages.yml
     secrets: inherit
     needs: is-ready
+    with:
+      ton_tag: ${{ needs.is-ready.outputs.ton_tag }}
+      publish: ${{ inputs.publish }}
 
   deb-create:
     uses: ./.github/workflows/create-deb-packages.yml
     secrets: inherit
     needs: is-ready
+    with:
+      ton_tag: ${{ needs.is-ready.outputs.ton_tag }}
+      publish: ${{ inputs.publish }}
 
   aur-create:
     uses: ./.github/workflows/create-aur-packages.yml
     secrets: inherit
-    needs: rpm-create
+    needs: [is-ready, rpm-create]
+    with:
+      ton_tag: ${{ needs.is-ready.outputs.ton_tag }}
+      publish: ${{ inputs.publish }}
+      use_rpm_artifact: ${{ !inputs.publish }}
 
   choco-create:
     uses: ./.github/workflows/create-choco-packages.yml
     secrets: inherit
     needs: is-ready
+    with:
+      ton_tag: ${{ needs.is-ready.outputs.ton_tag }}
+      publish: ${{ inputs.publish }}

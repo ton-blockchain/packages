@@ -1,96 +1,134 @@
 name: Create RPM packages
 
-on: [workflow_dispatch,workflow_call]
+on:
+  workflow_dispatch:
+    inputs:
+      ton_tag:
+        description: TON release tag (uses the latest stable release when empty)
+        type: string
+      publish:
+        description: Publish the RPM repository and AUR source archive
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      ton_tag:
+        type: string
+      publish:
+        type: boolean
+        default: true
 
-permissions: write-all
+permissions:
+  contents: write
 
 jobs:
   create-release:
     runs-on: ubuntu-22.04
+    concurrency:
+      group: ${{ inputs.publish && 'publish-rpm-packages' || format('build-rpm-packages-{0}', github.run_id) }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
 
     steps:
       - uses: actions/checkout@v6
 
-      - name: Create rpm packages
-        run: |
-          sudo apt install -y createrepo-c rpm
-          REPO_DIR=$PWD
-          TAG=$(git ls-remote --tags https://github.com/ton-blockchain/ton/  | tail -1 | sed -n -e 's/^.*tags\///p')          
-          TAG=$(echo $TAG | sed  s'/-/./')
-          echo "latest TAG = $TAG"
-
-          mkdir ../work; cd ../work
-          curl -Ls https://github.com/ton-blockchain/ton/releases/latest/download/ton-linux-arm64.zip -o ton-linux-arm64.zip
-          curl -Ls https://github.com/ton-blockchain/ton/releases/latest/download/ton-linux-x86_64.zip -o ton-linux-x86_64.zip
-          unzip -qq ton-linux-arm64.zip -d ton-linux-arm64
-          unzip -qq ton-linux-x86_64.zip -d ton-linux-x86_64
-          chmod -R 755 ton-linux-arm64 ton-linux-x86_64
-          mkdir -p ton-linux-rpm-aarch64/{bin,lib/fift,share/ton}
-          cp -r ton-linux-arm64/smartcont ton-linux-rpm-aarch64/share/ton/
-          cp ton-linux-arm64/lib/* ton-linux-rpm-aarch64/lib/fift/
-          rm -rf ton-linux-arm64/{lib,smartcont}
-          rm -f ton-linux-arm64/{create-hardfork,rldp-http-proxy,storage-cli,adnl-proxy,http-proxy,tlbc,proxy-liteserver,json2tlo,dht-resolve,storage-daemon,storage-daemon-cli}
-          mv ton-linux-arm64/libtonlibjson.so* ton-linux-rpm-aarch64/lib/
-          [ -e ton-linux-arm64/libemulator.so ] && mv ton-linux-arm64/libemulator.so ton-linux-rpm-aarch64/lib/
-          cp ton-linux-arm64/* ton-linux-rpm-aarch64/bin/          
-          chmod -R 755 ton-linux-rpm-aarch64/{bin,lib,share}/*
-
-          mkdir -p ton-linux-rpm-x86_64/{bin,lib/fift,share/ton}
-          cp -r ton-linux-x86_64/smartcont ton-linux-rpm-x86_64/share/ton/
-          cp ton-linux-x86_64/lib/* ton-linux-rpm-x86_64/lib/fift/
-          rm -rf ton-linux-x86_64/{lib,smartcont}
-          rm -f ton-linux-x86_64/{create-hardfork,rldp-http-proxy,storage-cli,adnl-proxy,http-proxy,tlbc,proxy-liteserver,json2tlo,dht-resolve,storage-daemon,storage-daemon-cli}
-          mv ton-linux-x86_64/libtonlibjson.so* ton-linux-rpm-x86_64/lib/
-          [ -e ton-linux-x86_64/libemulator.so ] && mv ton-linux-x86_64/libemulator.so ton-linux-rpm-x86_64/lib/
-          cp ton-linux-x86_64/* ton-linux-rpm-x86_64/bin/
-          chmod -R 755 ton-linux-rpm-x86_64/{bin,lib,share}/*
-
-          mkdir ton-linux-x86_64-tmp
-          cp -R ton-linux-rpm-x86_64/* ton-linux-x86_64-tmp        
-          tar -czvf ton-linux-x86-64.tar.gz -C ton-linux-x86_64-tmp .
-          tar -tvf ton-linux-x86-64.tar.gz
-          ls -larth ton-linux-x86-64.tar.gz
-
-          mkdir packages-out
-
-          # rpm          
-          chmod +x $REPO_DIR/packages/rpm.sh
-          $REPO_DIR/packages/rpm.sh packages-out $REPO_DIR/packages/rpm/SPECS/ton.spec $PWD/ton-linux-rpm-x86_64 x86_64 ${TAG:1}
-          $REPO_DIR/packages/rpm.sh packages-out $REPO_DIR/packages/rpm/SPECS/ton.spec $PWD/ton-linux-rpm-aarch64 aarch64 ${TAG:1}
-          cd packages-out/rpm-install
-          createrepo_c .
+      - name: Select TON release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      ## RPM release
-      # We can't rely on GH Releases for RPM because RPM repo must have a repodata/ directory and Releases don't support directories
-      - name: Push latest artifacts to current rpm-repo
+          REQUESTED_TAG: ${{ inputs.ton_tag }}
         run: |
-          TAG=$(git ls-remote --tags https://github.com/ton-blockchain/ton/  | tail -1 | sed -n -e 's/^.*tags\///p')          
-          echo "latest TAG $TAG"
+          ton_tag="$REQUESTED_TAG"
+          if [[ -z "$ton_tag" ]]; then
+            ton_tag=$(gh release view --repo ton-blockchain/ton --json tagName --jq .tagName)
+          fi
+          echo "TON_TAG=$ton_tag" >> "$GITHUB_ENV"
+          echo "WORK_DIR=$RUNNER_TEMP/ton-rpm" >> "$GITHUB_ENV"
+
+      - name: Install RPM packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cpio createrepo-c rpm
+
+      - name: Create RPM packages
+        shell: bash
+        run: |
+          mkdir -p "$WORK_DIR"
+          gh release download "$TON_TAG" --repo ton-blockchain/ton --dir "$WORK_DIR" \
+            --pattern ton-linux-x86_64.zip --pattern ton-linux-arm64.zip
+          release_version=${TON_TAG#v}
+          release_version=${release_version//-/.}
+
+          for arch in x86_64 aarch64; do
+            asset="ton-linux-x86_64"
+            if [[ "$arch" == aarch64 ]]; then
+              asset="ton-linux-arm64"
+            fi
+            source_dir="$WORK_DIR/$asset"
+            package_dir="$WORK_DIR/ton-linux-rpm-$arch"
+
+            unzip -q "$source_dir.zip" -d "$source_dir"
+            chmod -R 755 "$source_dir"
+            mkdir -p "$package_dir"/{bin,lib/fift,share/ton}
+            mv "$source_dir/smartcont" "$package_dir/share/ton/"
+            cp -a "$source_dir/lib/." "$package_dir/lib/fift/"
+            rm -rf "$source_dir/lib"
+            # Keep the existing tool selection for the RPM and AUR packages.
+            rm -f "$source_dir"/{create-hardfork,rldp-http-proxy,storage-cli,adnl-proxy,http-proxy,tlbc,proxy-liteserver,json2tlo,dht-resolve,storage-daemon,storage-daemon-cli}
+            mv "$source_dir/"libtonlibjson.so* "$package_dir/lib/"
+            if [[ -f "$source_dir/libemulator.so" ]]; then
+              mv "$source_dir/libemulator.so" "$package_dir/lib/"
+            fi
+            mv "$source_dir/"* "$package_dir/bin/"
+
+            bash packages/rpm.sh "$WORK_DIR" packages/rpm/SPECS/ton.spec "$package_dir" "$arch" "$release_version"
+          done
+
+          tar --sort=name --mtime=@0 --numeric-owner --owner=0 --group=0 \
+            -czf "$WORK_DIR/ton-linux-x86-64.tar.gz" -C "$WORK_DIR/ton-linux-rpm-x86_64" .
+          createrepo_c "$WORK_DIR/rpm-install"
+
+          for rpm_file in "$WORK_DIR"/rpm-install/*/*.rpm; do
+            if (( $(stat -c %s "$rpm_file") > 100 * 1024 * 1024 )); then
+              echo "::error::$rpm_file exceeds GitHub's 100 MiB per-file limit"
+              exit 1
+            fi
+          done
+
+          smoke_dir=$(mktemp -d)
+          rpm2cpio "$WORK_DIR/rpm-install/x86_64/ton-dev-$release_version.x86_64.rpm" |
+            (cd "$smoke_dir" && cpio --quiet -id ./usr/bin/fift)
+          APPIMAGE_EXTRACT_AND_RUN=1 "$smoke_dir/usr/bin/fift" -V
+
+      - name: Upload AUR source archive for validation
+        if: ${{ !inputs.publish }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: aur-source
+          path: ${{ env.WORK_DIR }}/ton-linux-x86-64.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Publish the RPM repository and AUR source archive
+        if: inputs.publish
+        run: |
           git config user.name "GitHub Actions Bot"
-          git config user.email "<>"
-          git config http.postBuffer 924288000
-          git config http.lowSpeedTime 600
-          git reset --hard origin/main
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout --detach FETCH_HEAD
           rm -rf rpm
-          cp -r ../work/packages-out/rpm-install rpm
-          
-          # one-by-one, since there is a gh limit of 100 MB upload
-          ls -larth rpm/x86_64/ 
-          git add rpm/x86_64/
-          git commit -m "add x86_64 rpm $TAG" || true
-          git push
-          
-          ls -larth rpm/aarch64/ 
-          git add rpm/aarch64/
-          git commit -m "add aarch64 rpm $TAG" || true
-          git push
-          
-          git add rpm/repodata/
-          git commit -m "create release repodata $TAG" || true
-          git push
-          
-          gh release create --notes "" $TAG ../work/ton-linux-x86-64.tar.gz
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          cp -a "$WORK_DIR/rpm-install" rpm
+
+          git add -A rpm
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish RPM packages for $TON_TAG"
+            git push origin HEAD:main
+          fi
+
+          archive="$WORK_DIR/ton-linux-x86-64.tar.gz"
+          if release_assets=$(gh release view "$TON_TAG" --json assets --jq '.assets[].name'); then
+            if ! grep -Fxq "$(basename "$archive")" <<< "$release_assets"; then
+              gh release upload "$TON_TAG" "$archive"
+            fi
+          else
+            gh release create "$TON_TAG" "$archive" --target "$(git rev-parse HEAD)" --notes ""
+          fi

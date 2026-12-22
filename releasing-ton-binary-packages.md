@@ -8,13 +8,11 @@ Once all mandatory artifacts, which are:
 1. [ton-win-x86-64.zip](https://github.com/ton-blockchain/ton/releases/latest/download/ton-win-x86-64.zip)
 2. [ton-linux-x86_64.zip](https://github.com/ton-blockchain/ton/releases/latest/download/ton-linux-x86_64.zip)
 3. [ton-linux-arm64.zip](https://github.com/ton-blockchain/ton/releases/latest/download/ton-linux-arm64.zip)
-4. [ton-mac-x86-64.zip](https://github.com/ton-blockchain/ton/releases/latest/download/ton-mac-x86-64.zip)
-5. [ton-mac-arm64.zip](https://github.com/ton-blockchain/ton/releases/latest/download/ton-mac-arm64.zip)
 
 are available one can trigger [Create all packages](https://github.com/ton-blockchain/packages/actions/workflows/create-all-pkgs.yml) GH action.
 
-This action calls 4 below-described workflows in parallel.
-Only ```create-rpm-packages.yml``` workflow will store binary RPM packages in the current repository, the other 3 workflows will push package files to the remote repositories.
+The workflow resolves the latest published TON release once and uses its tag for every build. RPM, Debian, and Chocolatey start in parallel. AUR uses the tarball produced by RPM for that tag.
+Clear the **Publish the built packages** checkbox to validate all four builds without publishing.
 
 **Notice**, that creation of Homebrew packages for macOS you have to trigger **manually**, by executing [this github action](https://github.com/ton-blockchain/homebrew-ton/actions/workflows/create-release.yml).
 
@@ -42,9 +40,7 @@ Related packaging sources: [packages/arch](./packages/arch)
 #### Description
 GH action adds SSH key from the secret to the running system and pushes the artifact to the remote AUR repo.
 
-AUR package consists of two files:
-```./packages/arch/PKGBUILD``` and ```./packages/arch/.SRCINFO```,
-the latter basically contains a link to artifact [ton-linux-x86-64.tar.gz](https://github.com/ton-blockchain/packages/releases/latest/download/ton-linux-x86-64.tar.gz) from the latest TON release.
+The AUR package consists of `packages/arch/PKGBUILD` and `packages/arch/.SRCINFO`. Both identify the `ton-linux-x86-64.tar.gz` tarball from the matching release in `ton-blockchain/packages`.
 
 ### Installation
 ```
@@ -78,9 +74,9 @@ This workflow creates a release inside **ton-blockchain/packages** repository wi
 It downloads two artifacts:
 
 1. [ton-linux-arm64.zip](https://github.com/ton-blockchain/ton/releases/latest/download/ton-linux-arm64.zip)
-2. [ton-linux-arm64.zip](https://github.com/ton-blockchain/ton/releases/latest/download/ton-linux-arm64.zip)
+2. [ton-linux-x86_64.zip](https://github.com/ton-blockchain/ton/releases/latest/download/ton-linux-x86_64.zip)
 
-from the latest TON release, repacks them, builds RPM packages, and stores under **packages/rpm** folder.
+It repacks the archives, builds both RPMs, and stores them under `rpm/`.
 
 This **rpm** folder also contains a mandatory **repodata** folder, that in combination with Github makes this folder available via web, and thus turns the repository into ordinary RPM repo, that can be recognized by YUM installer.
 
@@ -118,12 +114,11 @@ In case of the patch release, the package release is also adjusted from ```2023.
 
 ### Github workflow
 #### Location
-[.github/workflows/create-deb-ppa-packages.yml](.github/workflows/create-deb-ppa-packages.yml)
+[.github/workflows/create-deb-packages.yml](.github/workflows/create-deb-packages.yml)
 
 Related packaging sources: [packages/deb/debian](packages/deb/debian)
 #### Description
-After execution of the workflow, packages with architectures amd64 and arm64 for Jammy (Ubuntu 22.04) will be created at https://launchpad.net.
-Soon after the package got published, one should manually copy/propagate the package to other releases using Launchpad "Copy package" function. 
+The workflow uploads source packages for Jammy (Ubuntu 22.04) and Noble (Ubuntu 24.04). Launchpad builds the binary packages for amd64 and arm64.
 ### Installation
 ```
 sudo apt-key adv --keyserver keyserver.ubuntu.com --recv-keys F6A649124520E5F3
@@ -150,8 +145,7 @@ The version of the package inherited from the latest TON release, e.g. ```2023.0
 
 Related packaging sources: [packages/chocolatey](packages/chocolatey)
 #### Description
-To get the artifact's SHA256 checksum, Github workflow downloads it from the latest TON main release [ton-win-x86-64.zip](https://github.com/ton-blockchain/ton/releases/latest/download/ton-win-x86-64.zip),
-then puts this checksum into package details and using CHOCOLATEY_API_KEY pushes to the remote Chocolatey repository. We do not store Windows artifact in **ton/package** repository.
+The workflow downloads `ton-win-x86-64.zip` from the selected TON release and embeds the tagged URL and SHA256 checksum in the Chocolatey installer. It publishes the resulting package using `CHOCOLATEY_API_KEY`.
 
 Chocolatey package consists of two files:
 ```./packages/chocolatey/tools/chocolateyinstall.ps1``` and ```./packages/chocolatey/ton.nuspec```
@@ -178,14 +172,7 @@ The version of the package inherited from the latest TON release, e.g. ```2023.0
 Related packaging sources: [Ruby script](https://github.com/ton-blockchain/homebrew-ton/blob/master/ton.rb)
 #### Description
 
-The github action itself downloads two artifacts:
-
-1. [ton-mac-arm64.zip](https://github.com/ton-blockchain/ton/releases/latest/download/ton-mac-arm64.zip)
-2. [ton-mac-x86-64.zip](https://github.com/ton-blockchain/ton/releases/latest/download/ton-mac-x86-64.zip)
-
-from the latest TON release, repacks, and attaches to the just created [release](https://github.com/ton-blockchain/homebrew-ton/releases) under **ton-blockchain/homebrew-ton** repository.
-
-Ruby script ```ton.rb``` installs the binaries from **ton-blockchain/homebrew-repo** according to the target OS architecture.
+The Homebrew repository manages tap releases separately. The upstream macOS archive is [ton-mac-arm64.zip](https://github.com/ton-blockchain/ton/releases/latest/download/ton-mac-arm64.zip) for Apple silicon.
 
 ### Installation
 ```

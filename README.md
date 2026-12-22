@@ -146,16 +146,7 @@ Click here to reveal the list of installed binaries and their locations.
 * wallet3-code.cpp
 * wallet3-code.fif
 
-#### For MacOS systems:
-
-Depending on your macOS version, either here
-* /usr/local/bin
-* /usr/local/lib
-* /usr/local/lib/fift
-* /usr/local/share/ton/ton/smartcont
-* /usr/local/share/ton/ton/smartcont/auto
-
-or here:
+#### For macOS on Apple silicon:
 
 * /opt/homebrew/bin
 * /opt/homebrew/lib
@@ -183,7 +174,10 @@ sudo apt install ton
 ```
 
 ### Install via brew
-#### macOS (x86-64, aarch64)
+#### macOS (Apple silicon)
+
+The Homebrew tap publishes its own releases. The current upstream Apple silicon binaries are available as [ton-mac-arm64.zip](https://github.com/ton-blockchain/ton/releases/latest/download/ton-mac-arm64.zip).
+
 ```
 brew tap ton-blockchain/ton
 brew install ton
@@ -219,7 +213,7 @@ sudo yum install -y ton
 ```
 
 ### Install AUR (pamac)
-#### Manjaro, RebornOS, Arch Linux... (x86-64, aarch64)
+#### Manjaro, RebornOS, Arch Linux... (x86-64)
 ```
 sudo pamac build -no-confirm ton-bin
 
